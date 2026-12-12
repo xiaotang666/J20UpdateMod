@@ -8,7 +8,7 @@ import java.util.regex.Pattern;
 /**
  * 汉化库 manifest.json 数据模型（对接 J20-Mcmodlanguage-Package 的冻结接口）。
  * 冻结字段：schema_version、latest.version（YYYY.MM.DD-NNN）、latest.packages[] 的
- * mc_version/loader/asset_name/release_url/md5/size；vp_packages 为可选字段。
+ * mc_version/loader/asset_name/release_url/md5/size；asm_packages 为可选字段（asm 替换数据）。
  */
 public class Manifest {
 
@@ -34,8 +34,9 @@ public class Manifest {
         @SerializedName("packages")
         public List<PackEntry> packages;
 
-        @SerializedName("vp_packages")
-        public List<VpPackEntry> vpPackages;
+        /** asm 替换数据条目（asm-data-{mc_version}.zip，可选字段，无 loader 区分）。 */
+        @SerializedName("asm_packages")
+        public List<AssetEntry> asmPackages;
     }
 
     /** 资源包条目（pack-{mc_version}-{loader}.zip）。 */
@@ -59,8 +60,8 @@ public class Manifest {
         public long size;
     }
 
-    /** VP 模块包条目（vp-modules-{mc_version}.zip，无 loader 区分）。 */
-    public static class VpPackEntry {
+    /** 通用资产条目（asm-data-{mc_version}.zip，无 loader 区分）。 */
+    public static class AssetEntry {
         @SerializedName("mc_version")
         public String mcVersion;
 
@@ -110,16 +111,17 @@ public class Manifest {
         return null;
     }
 
-    /** 按 MC 版本组查找 VP 模块包条目（可为空）。 */
-    public VpPackEntry findVpPack(String mcGroup) {
-        if (latest == null || latest.vpPackages == null) {
+    /** 按 MC 版本组查找 asm 替换数据条目（可为空）。 */
+    public AssetEntry findAsmPack(String mcGroup) {
+        if (latest == null || latest.asmPackages == null) {
             return null;
         }
-        for (VpPackEntry p : latest.vpPackages) {
+        for (AssetEntry p : latest.asmPackages) {
             if (mcGroup.equals(p.mcVersion)) {
                 return p;
             }
         }
         return null;
     }
+
 }

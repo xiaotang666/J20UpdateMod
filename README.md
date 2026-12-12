@@ -5,7 +5,7 @@
 
 ## 下载
 
-- [Releases](https://github.com/xiaotang666/J20UpdateMod/releases) 下载 **`j20UpdateMod-1.0.4.jar`**
+- [Releases](https://github.com/xiaotang666/J20UpdateMod/releases) 下载 **`j20UpdateMod-1.1.0.jar`**
 
 ## 支持范围
 
@@ -39,10 +39,20 @@
 
 完整源码在本仓库 [`universal/src/`](universal/src/)（含各加载器入口与测试）；每个 Release 页面底部另附 GitHub 自动生成的 Source code (zip / tar.gz) 包。Modrinth 等平台的"源代码"链接请直接指向本仓库。
 
+## 硬编码文本汉化（asm 替换数据）
+
+资源包管 lang / 图鉴等；**类常量池硬编码文本**由内置 asm 替换器处理：汉化库的 `asm-data-*.zip` 会被放到
+`.minecraft/j20/`，模组在类加载期按数据逐字节替换（含拼接模板），未命中的条目自动跳过、等库更新。
+`files/` 数据启动时写入游戏根（用户改过的文件不会被覆盖）。旧 Vault Patcher 方案已退役。
+
 ## 致谢
 
 - [CFPAOrg / I18nUpdateMod3](https://github.com/CFPAOrg/I18nUpdateMod3) —— 自动汉化更新模组的架构参考
 - [Vault Patcher](https://github.com/3093FengMing/VaultPatcher) —— 硬编码文本汉化
+
+## 致谢补充
+
+Fabric 加载器转换管线使用 [Fabric-ASM](https://github.com/Chocohead/Fabric-ASM)（嵌套 `Fabric-ASM-2.3.jar`，MIT 许可）。
 
 ## 协议
 

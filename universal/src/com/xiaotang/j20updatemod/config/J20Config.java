@@ -25,10 +25,6 @@ public class J20Config {
     @SerializedName("enableHardcodedPatch")
     public boolean enableHardcodedPatch = true;
 
-    /** VP 未安装时是否提示用户安装。 */
-    @SerializedName("showVPInstallReminder")
-    public boolean showVPInstallReminder = true;
-
     /** 读取配置，文件不存在时写入默认配置。解析失败返回默认值并保留原文件。 */
     public static J20Config load(Path gameDir) {
         Path file = gameDir.resolve("config").resolve(FILE_NAME);

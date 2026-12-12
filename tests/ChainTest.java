@@ -5,7 +5,6 @@ import com.xiaotang.j20updatemod.download.MirrorSelector;
 import com.xiaotang.j20updatemod.download.PackDownloader;
 import com.xiaotang.j20updatemod.download.Sources;
 import com.xiaotang.j20updatemod.util.MD5Util;
-import com.xiaotang.j20updatemod.vp.VPModuleLoader;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -82,8 +81,6 @@ public class ChainTest {
         Manifest.PackEntry faPack = manifest.findPack("1.21", "fabric");
         check("fabric 资产独立", faPack != null && "pack-1.21-fabric.zip".equals(faPack.assetName),
                 faPack == null ? "未找到" : faPack.assetName);
-        Manifest.VpPackEntry vpPack = manifest.findVpPack("1.21");
-        check("vp_packages 为可选字段且可解析", vpPack != null, vpPack == null ? "null" : vpPack.assetName);
         check("校验器拒绝未知版本组", manifest.validate("9.9", "neoforge") != null, manifest.validate("9.9", "neoforge"));
 
         // ---- 2b. J20Core.versionGroup：MC 版本 → manifest mc_version 键（回归：曾误用 1.21.1 当组键）----
@@ -92,6 +89,12 @@ public class ChainTest {
         check("版本组映射 1.20.1→1.20", "1.20".equals(J20Core.versionGroup("1.20.1")), J20Core.versionGroup("1.20.1"));
         check("版本组映射 26.1.2→26.1", "26.1".equals(J20Core.versionGroup("26.1.2")), J20Core.versionGroup("26.1.2"));
         check("版本组映射 26.2→26.2", "26.2".equals(J20Core.versionGroup("26.2")), J20Core.versionGroup("26.2"));
+        check("版本组映射 26.4→26.4（MC 26.4 适配）", "26.4".equals(J20Core.versionGroup("26.4")), J20Core.versionGroup("26.4"));
+        check("版本组映射 26.4.1→26.4", "26.4".equals(J20Core.versionGroup("26.4.1")), J20Core.versionGroup("26.4.1"));
+        check("版本识别失败时组为空（不乱猜最新组，回归：曾误找 26.4 资源包）", "".equals(J20Core.versionGroup("")), J20Core.versionGroup(""));
+        check("实例目录名回退 1.21.1-NeoForge_21.1.268→1.21.1", "1.21.1".equals(
+                J20Core.versionFromDirName(java.nio.file.Paths.get("x/1.21.1-NeoForge_21.1.268"))),
+                J20Core.versionFromDirName(java.nio.file.Paths.get("x/1.21.1-NeoForge_21.1.268")));
         for (String v : new String[]{"1.21.4", "1.20.1", "26.1.2", "26.2", "26.3"}) {
             Manifest.PackEntry mapped = manifest.findPack(J20Core.versionGroup(v), "neoforge");
             check("映射键可命中清单: " + v, mapped != null, String.valueOf(mapped));
@@ -172,26 +175,21 @@ public class ChainTest {
             Files.deleteIfExists(newPack);
         }
 
-        // ---- 6. VP：真实产物部署（汉化库现含真实模块） ----
-        VPModuleLoader.Result vp1 = VPModuleLoader.deployIfNeeded(true, true, gameDir, cacheDir,
-                manifest, "1.21", manifest.latest.version, cnFirst);
-        // 线上产物随汉化库发版漂移：有模块则断言部署，空包则断言容错（两者都是合法状态）
-        boolean realOk = vp1.enabled()
-                && ((vp1.deployed() && !vp1.moduleNames().isEmpty()) || vp1.emptyPackage());
-        check("VP 真实链路（有模块则部署 / 空包则容错）", realOk, vp1.toString());
-        VPModuleLoader.Result vpOff = VPModuleLoader.deployIfNeeded(false, true, gameDir, cacheDir,
-                manifest, "1.21", manifest.latest.version, cnFirst);
-        check("enableHardcodedPatch=false 完全跳过", !vpOff.enabled() && !vpOff.deployed(), vpOff.toString());
-
-        // ---- 6c. VP 检测零时机依赖（回归：早期时序误报"未检测到 VP"）----
+        // ---- 6c. ModIdScanner（mods/ 元数据交集；VP 检测已随 VP 退役移除）----
         Path modsDir = gameDir.resolve("mods");
         Files.createDirectories(modsDir);
-        check("无 VP 时检测为假", !J20Core.isVpLoaded(gameDir), "");
-        Path vpJar = modsDir.resolve("[\u6d4b\u8bd5] vaultpatcher-all-9.9.9.jar");
-        Files.write(vpJar, new byte[]{0x50, 0x4B, 3, 4});
-        check("mods 目录 vaultpatcher 命名即检出（零时机）", J20Core.isVpLoaded(gameDir), vpJar.toString());
-        Files.delete(vpJar);
-        check("删除后恢复为假", !J20Core.isVpLoaded(gameDir), "");
+        check("mods 为空 → 无 modid", com.xiaotang.j20updatemod.asm.ModIdScanner.scan(gameDir).isEmpty(), "");
+        Path fakeMod = modsDir.resolve("eternal_cultivation-1.0.jar");
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(fakeMod))) {
+            zos.putNextEntry(new ZipEntry("fabric.mod.json"));
+            zos.write("{\"id\":\"eternal_cultivation\"}".getBytes(StandardCharsets.UTF_8));
+            zos.closeEntry();
+        }
+        check("fabric.mod.json 的 id 被收录", com.xiaotang.j20updatemod.asm.ModIdScanner.scan(gameDir)
+                .contains("eternal_cultivation"), "");
+        check("mods.toml 的 modId 被收录（归一键等价）", com.xiaotang.j20updatemod.asm.ModIdScanner
+                .normalize("Eternal-Cultivation").equals("eternal_cultivation"), "");
+        Files.delete(fakeMod);
 
         // ---- 6d. 进服聊天提醒：无 MC 环境下静默降级（不抛错、立即完成）----
         com.xiaotang.j20updatemod.util.ChatNotifier.notifyInGameAsync("测试提醒");
@@ -209,88 +207,135 @@ public class ChainTest {
         String noticeBody = Files.readString(gameDir.resolve("j20update-cache").resolve("notice.txt"), StandardCharsets.UTF_8);
         check("两个提示共存不互相覆盖", noticeBody.contains("提示甲") && noticeBody.contains("提示乙"), noticeBody);
 
-        // ---- 6b. VP：构造空包（无模块条目）→ 识别为空包且不报错 ----
-        Path emptyZip = cacheDir.resolve("vp-empty-test.zip");
-        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(emptyZip))) {
-            zos.putNextEntry(new ZipEntry("vaultpatcher/modules/"));
+        // ---- 9. asm 替换数据：清单识别 + 解压 j20/ + 路径穿越拦截 + 陈旧清理 ----
+        Path asmZip = cacheDir.resolve("asm-data-1.21.zip");
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(asmZip))) {
+            zos.putNextEntry(new ZipEntry("eternal_cultivation/1.21/_meta.json"));
+            zos.write("{\"name\":\"t\",\"mod_version\":\"1.0\"}".getBytes(StandardCharsets.UTF_8));
+            zos.closeEntry();
+            zos.putNextEntry(new ZipEntry("eternal_cultivation/1.21/com/foo/Bar.json"));
+            zos.write("{\"pairs\":[{\"key\":\"\u539f\u6587ABC\",\"value\":\"\u8bd1\u6587XYZ\"}]}".getBytes(StandardCharsets.UTF_8));
+            zos.closeEntry();
+            zos.putNextEntry(new ZipEntry("eternal_cultivation/1.21/files/config/demo.txt"));
+            zos.write("hello".getBytes(StandardCharsets.UTF_8));
             zos.closeEntry();
         }
-        Manifest emptyManifest = new Manifest();
-        emptyManifest.schemaVersion = 1;
-        emptyManifest.latest = new Manifest.Latest();
-        emptyManifest.latest.version = manifest.latest.version;
-        Manifest.VpPackEntry emptyVp = new Manifest.VpPackEntry();
-        emptyVp.mcVersion = "1.21";
-        emptyVp.assetName = "vp-empty-test.zip";
-        emptyVp.releaseUrl = "https://example.invalid/vp-empty-test.zip";
-        emptyVp.md5 = MD5Util.fileMd5Hex(emptyZip);
-        emptyManifest.latest.vpPackages = List.of(emptyVp);
-        emptyManifest.latest.packages = manifest.latest.packages;
-        VPModuleLoader.Result vpEmpty = VPModuleLoader.deployIfNeeded(true, true, gameDir, cacheDir,
-                emptyManifest, "1.21", emptyManifest.latest.version, cnFirst);
-        check("VP 空包容错（enabled=true）", vpEmpty.enabled() && vpEmpty.emptyPackage() && !vpEmpty.deployed(),
-                vpEmpty.toString());
+        Manifest asmManifest = new Manifest();
+        asmManifest.schemaVersion = 1;
+        asmManifest.latest = new Manifest.Latest();
+        asmManifest.latest.version = manifest.latest.version;
+        asmManifest.latest.packages = manifest.latest.packages;
+        Manifest.AssetEntry asmEntry = new Manifest.AssetEntry();
+        asmEntry.mcVersion = "1.21";
+        asmEntry.assetName = "asm-data-1.21.zip";
+        asmEntry.releaseUrl = "https://example.invalid/asm-data-1.21.zip";
+        asmEntry.md5 = MD5Util.fileMd5Hex(asmZip);
+        asmManifest.latest.asmPackages = List.of(asmEntry);
+        check("manifest 识别 asm_packages 条目", asmManifest.findAsmPack("1.21") != null, "");
+        Manifest.AssetEntry liveAsm = manifest.findAsmPack("1.21");
+        check("asm 条目按需可缺省（有则识别、无则空）", liveAsm == null || liveAsm.assetName.equals("asm-data-1.21.zip"),
+                liveAsm == null ? "null" : liveAsm.assetName);
 
-        // ---- 7. VP：构造真实模块包 → 解压到游戏根目录 + 更新 VP 配置 ----
-        Path gameDir2 = base.resolve("game2");
-        Files.createDirectories(gameDir2);
-        Path fakeZip = cacheDir.resolve("vp-modules-1.21.zip");  // 覆盖空包缓存
-        Files.writeString(fakeZip, "", StandardCharsets.UTF_8);  // 先清掉
-        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(fakeZip))) {
-            zos.putNextEntry(new ZipEntry("vaultpatcher/modules/"));
-            zos.closeEntry();
-            zos.putNextEntry(new ZipEntry("vaultpatcher/modules/testmod.json"));
-            zos.write("[{\"name\":\"测试补丁\"}]".getBytes(StandardCharsets.UTF_8));
-            zos.closeEntry();
-            zos.putNextEntry(new ZipEntry("evil/../escape.txt"));  // 路径穿越防护
+        com.xiaotang.j20updatemod.asm.AsmDeployer.Result asmRes = com.xiaotang.j20updatemod.asm.AsmDeployer.deploy(
+                gameDir, cacheDir, asmManifest, "1.21", asmManifest.latest.version, cnFirst);
+        Path j20Root = gameDir.resolve("j20");
+        check("asm 数据解压到 j20/<modid>/<组>/", asmRes.changed()
+                && Files.exists(j20Root.resolve("eternal_cultivation/1.21/com/foo/Bar.json")), asmRes.toString());
+
+        Path evilZip = cacheDir.resolve("asm-evil-test.zip");
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(evilZip))) {
+            zos.putNextEntry(new ZipEntry("../escape.txt"));
             zos.write("bad".getBytes(StandardCharsets.UTF_8));
             zos.closeEntry();
-            zos.putNextEntry(new ZipEntry("readme.txt"));  // 非模块路径应被忽略
-            zos.write("skip".getBytes(StandardCharsets.UTF_8));
+        }
+        java.lang.reflect.Method extract = com.xiaotang.j20updatemod.asm.AsmDeployer.class
+                .getDeclaredMethod("extract", Path.class, Path.class);
+        extract.setAccessible(true);
+        boolean rejected = false;
+        try {
+            extract.invoke(null, evilZip, j20Root);
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            rejected = e.getCause() instanceof IOException;
+        }
+        check("asm 包路径穿越条目被拒收", rejected && !Files.exists(gameDir.resolve("escape.txt")) && !Files.exists(base.resolve("escape.txt")), "");
+
+        Path stale = j20Root.resolve("eternal_cultivation/1.21/old/Stale.json");
+        Files.createDirectories(stale.getParent());
+        Files.writeString(stale, "{}", StandardCharsets.UTF_8);
+        com.xiaotang.j20updatemod.asm.AsmDeployer.deploy(gameDir, cacheDir, asmManifest, "1.21",
+                asmManifest.latest.version, cnFirst);
+        check("zip 未携带的旧数据被清理（防陈旧替换表）", !Files.exists(stale), "");
+
+        // ---- 10. PatchCore：真类字面量替换（LDC + 拼接模板 indy）----
+        Path fxDir = base.resolve("fixture-src");
+        Files.createDirectories(fxDir);
+        Path fxSrc = fxDir.resolve("Fixture.java");
+        Files.writeString(fxSrc,
+                "public class Fixture {\n"
+                        + "  public static String hello() { return \"\u539f\u6587ABC\"; }\n"
+                        + "  public static String tpl(String a) { return \"\u524D\" + a + \"\u540E\"; }\n"
+                        + "}\n", StandardCharsets.UTF_8);
+        javax.tools.JavaCompiler jc = javax.tools.ToolProvider.getSystemJavaCompiler();
+        check("测试环境有 JDK 编译器", jc != null, "");
+        jc.run(null, null, null, "-d", fxDir.toString(), fxSrc.toString());
+        byte[] clsBytes = Files.readAllBytes(fxDir.resolve("Fixture.class"));
+        org.objectweb.asm.tree.ClassNode node = new org.objectweb.asm.tree.ClassNode();
+        new org.objectweb.asm.ClassReader(clsBytes).accept(node, 0);
+        java.util.Map<String, String> pairs = new java.util.HashMap<>();
+        pairs.put("\u539f\u6587ABC", "\u8bd1\u6587XYZ");
+        pairs.put("\u524D\u0001\u540E", "\u3010\u0001\u3011");
+        com.xiaotang.j20updatemod.asm.PatchCore.patchNode(node, pairs);
+        org.objectweb.asm.ClassWriter cw = new org.objectweb.asm.ClassWriter(0);
+        node.accept(cw);
+        byte[] patched = cw.toByteArray();
+        ClassLoader cl = new ClassLoader(ChainTest.class.getClassLoader()) {
+            @Override
+            protected Class<?> findClass(String name) throws ClassNotFoundException {
+                if ("Fixture".equals(name)) {
+                    return defineClass(name, patched, 0, patched.length);
+                }
+                return super.findClass(name);
+            }
+        };
+        Class<?> fxCls = cl.loadClass("Fixture");
+        Object hello = fxCls.getMethod("hello").invoke(null);
+        check("LDC 字面量替换生效", "\u8bd1\u6587XYZ".equals(hello), String.valueOf(hello));
+        Object tpl = fxCls.getMethod("tpl", String.class).invoke(null, "X");
+        check("拼接模板（indy）替换生效", "\u3010X\u3011".equals(tpl), String.valueOf(tpl));
+
+        // ---- 11. FilesWriter：files/ 写入 + 版本戳防覆盖用户手改 ----
+        Path storeMod = modsDir.resolve("eternal_cultivation-1.0.jar");
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(storeMod))) {
+            zos.putNextEntry(new ZipEntry("fabric.mod.json"));
+            zos.write("{\"id\":\"eternal_cultivation\"}".getBytes(StandardCharsets.UTF_8));
             zos.closeEntry();
         }
-        String fakeMd5 = MD5Util.fileMd5Hex(fakeZip);
-        Manifest fakeManifest = new Manifest();
-        fakeManifest.schemaVersion = 1;
-        fakeManifest.latest = new Manifest.Latest();
-        fakeManifest.latest.version = manifest.latest.version;
-        Manifest.VpPackEntry fakeVp = new Manifest.VpPackEntry();
-        fakeVp.mcVersion = "1.21";
-        fakeVp.assetName = "vp-modules-1.21.zip";
-        fakeVp.releaseUrl = "https://example.invalid/vp-modules-1.21.zip";
-        fakeVp.md5 = fakeMd5;
-        fakeManifest.latest.vpPackages = List.of(fakeVp);
-        fakeManifest.latest.packages = manifest.latest.packages;
+        com.xiaotang.j20updatemod.asm.AsmDataStore store = com.xiaotang.j20updatemod.asm.AsmDataStore.load(
+                gameDir, "1.21", com.xiaotang.j20updatemod.asm.ModIdScanner.scan(gameDir));
+        check("mods ∩ j20 交集判定（未安装 mod 不消费）", store.classCount() == 1, String.valueOf(store.classCount()));
+        check("类键为标准形态 com/foo/Bar（回归：曾带 1.21/ 前缀致零命中）",
+                store.classTargets().contains("com/foo/Bar"), String.join(",", store.classTargets()));
+        check("带版本组前缀的键不存在", store.classTargets().stream().noneMatch(k -> k.startsWith("1.21/")), "");
+        check("pairsFor 按真实类名可查", !store.pairsFor("com/foo/Bar").isEmpty(), "");
+        int written = com.xiaotang.j20updatemod.asm.FilesWriter.apply(gameDir, store);
+        check("files/ 树写入游戏根镜像路径", written == 1
+                && "hello".equals(Files.readString(gameDir.resolve("config/demo.txt"), StandardCharsets.UTF_8)),
+                "written=" + written);
+        Files.writeString(gameDir.resolve("config/demo.txt"), "user-edit", StandardCharsets.UTF_8);
+        com.xiaotang.j20updatemod.asm.AsmDataStore store2 = com.xiaotang.j20updatemod.asm.AsmDataStore.load(
+                gameDir, "1.21", com.xiaotang.j20updatemod.asm.ModIdScanner.scan(gameDir));
+        int written2 = com.xiaotang.j20updatemod.asm.FilesWriter.apply(gameDir, store2);
+        check("用户改过的文件不被覆盖（版本戳防覆盖）", written2 == 0
+                && "user-edit".equals(Files.readString(gameDir.resolve("config/demo.txt"), StandardCharsets.UTF_8)),
+                "written=" + written2);
+        Files.delete(storeMod);
 
-        Path staleCache = gameDir2.resolve("vaultpatcher/cache");
-        Files.createDirectories(staleCache);
-        Files.writeString(staleCache.resolve("stale.class"), "stale");
-        VPModuleLoader.Result vp2 = VPModuleLoader.deployIfNeeded(true, true, gameDir2, cacheDir,
-                fakeManifest, "1.21", fakeManifest.latest.version, cnFirst);
-        check("VP 模块解压部署", vp2.deployed() && vp2.moduleNames().contains("testmod"), vp2.moduleNames().toString());
-        check("VP 首次部署有变更（changed=true）", vp2.changed(), vp2.toString());
-        check("模块变更后清空 vaultpatcher/cache/", !Files.exists(staleCache.resolve("stale.class")), "");
-        Files.writeString(staleCache.resolve("keep.class"), "keep");
-        VPModuleLoader.Result vp2b = VPModuleLoader.deployIfNeeded(true, true, gameDir2, cacheDir,
-                fakeManifest, "1.21", fakeManifest.latest.version, cnFirst);
-        check("VP 重复部署幂等（changed=false）", !vp2b.changed(), vp2b.toString());
-        check("模块未变更不动 vaultpatcher/cache/", Files.exists(staleCache.resolve("keep.class")), "");
-        check("模块文件就位于 .minecraft/vaultpatcher/modules/",
-                Files.exists(gameDir2.resolve("vaultpatcher/modules/testmod.json")), "");
-        check("路径穿越条目被拦截", !Files.exists(gameDir2.resolve("escape.txt"))
-                && !Files.exists(gameDir2.resolve("evil")), "");
-        check("非模块路径不解压", !Files.exists(gameDir2.resolve("readme.txt")), "");
-        Path vpConfig = gameDir2.resolve("config/vaultpatcher_asm/config.json");
-        String cfgJson = Files.exists(vpConfig) ? Files.readString(vpConfig, StandardCharsets.UTF_8) : "";
-        check("VP config.json 按定稿 schema 注册（仅 modules 字段，无冗余 mods）",
-                cfgJson.contains("\"modules\"") && cfgJson.contains("\"testmod\"")
-                        && !cfgJson.contains("\"mods\"")
-                        && cfgJson.contains("\"load_all_modules\"") && cfgJson.contains("\"default_language\""),
-                cfgJson.replace('\n', ' '));
-
-        VPModuleLoader.Result vp3 = VPModuleLoader.deployIfNeeded(true, false, gameDir2, cacheDir,
-                fakeManifest, "1.21", fakeManifest.latest.version, cnFirst);
-        check("VP 未安装 → vpMissing=true（触发提醒）", vp3.vpMissing(), vp3.toString());
+        // ---- 12. VP 残留清理（五.4：旧格式直接删除，等库新格式接管）----
+        Path vpMods = gameDir.resolve("vaultpatcher/modules");
+        Files.createDirectories(vpMods);
+        Files.writeString(vpMods.resolve("old.json"), "[]", StandardCharsets.UTF_8);
+        boolean cleaned = com.xiaotang.j20updatemod.asm.AsmDeployer.cleanupLegacyVp(gameDir);
+        check("vaultpatcher/modules 残留被清理", cleaned && !Files.exists(vpMods), "");
 
         // ---- 8. 清单回退：全部源不可用时用缓存 ----
         Sources.Source bogus = new Sources.Source();

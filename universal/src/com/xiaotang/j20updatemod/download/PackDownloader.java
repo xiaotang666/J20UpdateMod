@@ -36,8 +36,8 @@ public final class PackDownloader {
         return new Downloaded(file, version, false);
     }
 
-    /** 确保 VP 模块包 zip 在缓存中且 MD5 与 manifest 一致。 */
-    public static Downloaded ensureVpModules(Path cacheDir, Manifest.VpPackEntry pack, String version,
+    /** 确保 asm 替换数据 zip 在缓存中且 MD5 与 manifest 一致。 */
+    public static Downloaded ensureAsmData(Path cacheDir, Manifest.AssetEntry pack, String version,
                                              List<Sources.Source> ordered) throws IOException {
         Path file = downloadVerified(cacheDir, pack.assetName, pack.releaseUrl, pack.md5, version, ordered);
         return new Downloaded(file, version, false);

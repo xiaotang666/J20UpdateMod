@@ -9,7 +9,6 @@ import com.xiaotang.j20updatemod.download.Sources;
 import com.xiaotang.j20updatemod.lang.LanguageDetector;
 import com.xiaotang.j20updatemod.util.GameDirs;
 import com.xiaotang.j20updatemod.util.OptionsSelector;
-import com.xiaotang.j20updatemod.vp.VPModuleLoader;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -37,7 +36,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class J20Core {
 
     public static final String MODID = "j20updatemod";
-    public static final String VERSION = "1.0.4";
+    public static final String VERSION = "1.1.0";
 
     private static final Logger LOGGER = LogManager.getLogger("j20UpdateMod");
 
@@ -48,7 +47,7 @@ public final class J20Core {
     private static final long SYNC_BUDGET_SECONDS = 30;
 
     /** 版本组（manifest mc_version 键：1.20 / 1.21 / 26.1 / 26.2 / 26.3）按版本序；未收录版本回退最新组（best-effort）。 */
-    private static final String[] GROUPS = {"1.20", "1.21", "26.1", "26.2", "26.3"};
+    private static final String[] GROUPS = {"1.20", "1.21", "26.1", "26.2", "26.3", "26.4"};
 
     private static final CountDownLatch UPDATE_DONE = new CountDownLatch(1);
     private static volatile UpdateOutcome outcome;
@@ -61,9 +60,6 @@ public final class J20Core {
     private static volatile String MC_VERSION = "";
     private static volatile String LOADER = "unknown";
 
-    private static final String VP_NOTICE_TEXT =
-            "已启用硬编码补丁，但未检测到 Vault Patcher。"
-                    + "请安装 Vault Patcher 模组并重启游戏，硬编码文本汉化才会生效。";
     private static final String RESTART_NOTICE_TEXT =
             "最新汉化已就位，但本次启动的翻译不会完全生效，请重启一次游戏使其生效。";
 
@@ -87,9 +83,24 @@ public final class J20Core {
         }
         GAME_DIR = gameDir == null ? GameDirs.resolveGameDir() : gameDir.toAbsolutePath().normalize();
         MC_VERSION = (mcVersion == null || mcVersion.isEmpty()) ? detectMcVersion() : mcVersion;
+        if (MC_VERSION == null || MC_VERSION.isEmpty()) {
+            MC_VERSION = versionFromDirName(GAME_DIR);
+        }
+        if (MC_VERSION == null) {
+            MC_VERSION = "";
+        }
         LOADER = loader;
         LOGGER.info("[j20] j20UpdateMod {} 启动：Minecraft {} / {} / {}",
                 VERSION, MC_VERSION, LOADER, GAME_DIR);
+        try {
+            // files/ 写入器（启动早期，带版本戳防覆盖用户手改）；替换器由各平台转换管线自行消费 j20/
+            com.xiaotang.j20updatemod.asm.AsmDataStore early = com.xiaotang.j20updatemod.asm.AsmDataStore.load(
+                    GAME_DIR, versionGroup(MC_VERSION), com.xiaotang.j20updatemod.asm.ModIdScanner.scan(GAME_DIR));
+            int n = com.xiaotang.j20updatemod.asm.FilesWriter.apply(GAME_DIR, early);
+            LOGGER.info("[j20] asm 数据：{} 个类待替换，files/ 本次写入 {} 个文件", early.classCount(), n);
+        } catch (Throwable t) {
+            LOGGER.warn("[j20] asm 数据初始化失败（软降级，不影响启动）: {}", t.toString());
+        }
         runEarlyCheck();
     }
 
@@ -162,20 +173,6 @@ public final class J20Core {
         }
     }
 
-    /** 本次启动 VP 是否已初始化（VaultPatcher.mcPath 在其 init 入口赋值；不确定时按已初始化处理）。 */
-    private static boolean isVpInitializedThisLaunch(Path gameDir) {
-        if (!isVpLoaded(gameDir)) {
-            return false;
-        }
-        try {
-            Class<?> c = Class.forName("me.fengming.vaultpatcher_asm.VaultPatcher");
-            java.lang.reflect.Field f = c.getField("mcPath");
-            return f.get(null) != null;
-        } catch (Throwable t) {
-            return true;
-        }
-    }
-
     /** 更新流程主体（后台线程）。 */
     private static void runUpdate() {
         Path gameDir = null;
@@ -213,36 +210,34 @@ public final class J20Core {
                 published = new Published(gameDir.resolve("resourcepacks").resolve("j20-lang-" + mcGroup + "-" + LOADER + ".zip"), false, false);
             }
 
-            boolean vpLoaded = isVpLoaded(gameDir);
-            VPModuleLoader.Result vpResult = VPModuleLoader.deployIfNeeded(
-                    config.enableHardcodedPatch, vpLoaded, gameDir, cacheDir,
-                    manifest, mcGroup, manifest.latest.version, ordered);
-
-            if (vpResult.vpMissing() && config.showVPInstallReminder) {
-                // 误报防护：VP 加载晚于本流程时稍候复检，确认确实不在才提示
-                if (!vpLoaded) {
-                    try {
-                        Thread.sleep(3000);
-                    } catch (InterruptedException ie) {
-                        Thread.currentThread().interrupt();
-                    }
-                    vpLoaded = isVpLoaded(gameDir);
-                }
-                if (!vpLoaded) {
-                    writeNotice(gameDir, VP_NOTICE_TEXT);
-                }
+            // VP 已退役：旧 vaultpatcher 残留直接清理，硬编码汉化由内置 asm 替换接管
+            if (com.xiaotang.j20updatemod.asm.AsmDeployer.cleanupLegacyVp(gameDir)) {
+                writeNotice(gameDir, "Vault Patcher 方案已退役：旧硬编码补丁数据已清理，现由内置 asm 替换提供（vaultpatcher/ 目录可手动删除）。");
             }
+
+            com.xiaotang.j20updatemod.asm.AsmDeployer.Result asmResult =
+                    com.xiaotang.j20updatemod.asm.AsmDeployer.deploy(
+                            gameDir, cacheDir, manifest, mcGroup, manifest.latest.version, ordered);
+            int filesWritten = 0;
+            if (config.enableHardcodedPatch) {
+                com.xiaotang.j20updatemod.asm.AsmDataStore fresh = com.xiaotang.j20updatemod.asm.AsmDataStore.load(
+                        gameDir, mcGroup, com.xiaotang.j20updatemod.asm.ModIdScanner.scan(gameDir));
+                filesWritten = com.xiaotang.j20updatemod.asm.FilesWriter.apply(gameDir, fresh);
+                LOGGER.info("[j20] asm 替换数据就位：{} 个类待替换，files/ 写入 {} 个文件", fresh.classCount(), filesWritten);
+            }
+
+
 
             outcome = new UpdateOutcome(downloaded.file(), manifest.latest.version, langCode, manifest.latest.version);
             // options.txt 勾选在 Forge 上必然重启后生效（Options 快照先于模组加载）；
             // 仅 fabric preLaunch 早期就位时本启动真生效
             boolean sameLaunchEffective = EARLY_DEPLOY_DONE.get() && "fabric".equals(LOADER);
-            boolean needsRestart = (published.changed() && !sameLaunchEffective)
-                    || (vpResult.changed() && isVpInitializedThisLaunch(gameDir));
+            boolean needsRestart = (published.changed() || asmResult.changed() || filesWritten > 0)
+                    && !sameLaunchEffective;
             if (needsRestart) {
                 writeNotice(gameDir, RESTART_NOTICE_TEXT);
-                LOGGER.info("[j20] 汉化已部署，但本次启动不会完全生效（packChanged={} vpChanged={} vpInitialized={}），已提示重启",
-                        published.changed(), vpResult.changed(), isVpInitializedThisLaunch(gameDir));
+                LOGGER.info("[j20] 汉化已部署，但本次启动不会完全生效（packChanged={} asmChanged={} filesWritten={}），已提示重启",
+                        published.changed(), asmResult.changed(), filesWritten);
             }
             LOGGER.info("[j20] 汉化更新流程完成：资源包版本 {}{}", manifest.latest.version,
                     downloaded.fromCache() ? "（缓存）" : "（本次下载）");
@@ -292,57 +287,6 @@ public final class J20Core {
         }
     }
 
-    /**
-     * 检测 Vault Patcher 是否已安装（零时机依赖，任一信号命中即真）：
-     * 1) mods 目录文件名扫描（不依赖加载器状态）；2) 加载器 API（仅真短路，不因 false 提前返回）；
-     * 3) VP 类存在性（initialize=false：只查存在、不跑静态初始化——早期时序下 <clinit> 抛错曾导致误报）。
-     */
-    public static boolean isVpLoaded(Path gameDir) {
-        try (java.util.stream.Stream<Path> s = Files.list(gameDir.resolve("mods"))) {
-            if (s.anyMatch(p -> p.getFileName().toString().toLowerCase(java.util.Locale.ROOT).contains("vaultpatcher"))) {
-                return true;
-            }
-        } catch (Throwable ignored) {
-        }
-        for (String ml : new String[]{"net.neoforged.fml.ModList", "net.minecraftforge.fml.ModList"}) {
-            try {
-                Class<?> c = Class.forName(ml);
-                Object list = null;
-                try {
-                    list = c.getMethod("get").invoke(null);
-                } catch (NoSuchMethodException ignored) {
-                }
-                if (list == null) {
-                    List<?> mods = (List<?>) c.getMethod("getLoadedMods").invoke(null);
-                    for (Object m : mods) {
-                        if ("vaultpatcher".equals(m.getClass().getMethod("getModId").invoke(m))) {
-                            return true;
-                        }
-                    }
-                } else {
-                    try {
-                        Object loaded = c.getMethod("isLoaded", String.class).invoke(list, "vaultpatcher");
-                        if (Boolean.TRUE.equals(loaded)) {
-                            return true;
-                        }
-                    } catch (NoSuchMethodException ignored) {
-                    }
-                    Object opt = c.getMethod("getModContainerById", String.class).invoke(list, "vaultpatcher");
-                    Object cont = opt.getClass().getMethod("orElse", Object.class).invoke(opt, (Object) null);
-                    if (cont != null) {
-                        return true;
-                    }
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-        try {
-            Class.forName("me.fengming.vaultpatcher_asm.VaultPatcher", false, J20Core.class.getClassLoader());
-            return true;
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
 
     /** 当前 Minecraft 版本：start() 传入为主；此处为反射探测回退链（公开供 dispatcher 用）。 */
     public static String detectMcVersion() {
@@ -352,15 +296,36 @@ public final class J20Core {
                 return v;
             }
         }
+        // 加载器层版本信息（mod 构造前也可用）：方法名 FML 4.x=versionInfo、26.x=getVersionInfo，均试
         for (String fl : new String[]{"net.neoforged.fml.loading.FMLLoader", "net.minecraftforge.fml.loading.FMLLoader"}) {
-            try {
-                Object vi = Class.forName(fl).getMethod("getVersionInfo").invoke(null);
-                Object v = vi.getClass().getMethod("mcVersion").invoke(vi);
-                if (v != null && !v.toString().isEmpty()) {
-                    return v.toString();
+            for (String getter : new String[]{"versionInfo", "getVersionInfo"}) {
+                try {
+                    Object vi = Class.forName(fl).getMethod(getter).invoke(null);
+                    for (String acc : new String[]{"mcVersion", "getMcVersion", "minecraftVersion"}) {
+                        try {
+                            Object v = vi.getClass().getMethod(acc).invoke(vi);
+                            if (v != null && !v.toString().isEmpty()) {
+                                return v.toString();
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                } catch (Throwable ignored) {
                 }
-            } catch (Throwable ignored) {
             }
+        }
+        return "";
+    }
+
+    /** 版本隔离实例目录名回退：1.21.1-NeoForge_21.1.268 → 1.21.1（探测链全空时的最后手段）。 */
+    public static String versionFromDirName(Path gameDir) {
+        try {
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("^(\\d+\\.\\d+(?:\\.\\d+)?)").matcher(gameDir.getFileName().toString());
+            if (m.find()) {
+                return m.group(1);
+            }
+        } catch (Throwable ignored) {
         }
         return "";
     }
@@ -401,17 +366,19 @@ public final class J20Core {
      * 未来未收录版本 best-effort 回退，纯 Java 核心照常工作。
      */
     public static String versionGroup(String mcVersion) {
-        if (mcVersion != null && !mcVersion.isEmpty()) {
-            String[] parts = mcVersion.split("\\.");
-            String key = parts.length >= 2 ? parts[0] + "." + parts[1] : mcVersion;
-            for (String known : GROUPS) {
-                if (known.equals(key)) {
-                    return known;
-                }
-            }
-            LOGGER.warn("[j20] 未收录的 MC 版本 {}，回退版本组 {}（best-effort，建议等待适配更新）",
-                    mcVersion, GROUPS[GROUPS.length - 1]);
+        if (mcVersion == null || mcVersion.isEmpty()) {
+            // 版本识别失败：宁可为空也不乱猜（曾误回退到最新组导致全程找错资源包）
+            return "";
         }
+        String[] parts = mcVersion.split("\\.");
+        String key = parts.length >= 2 ? parts[0] + "." + parts[1] : mcVersion;
+        for (String known : GROUPS) {
+            if (known.equals(key)) {
+                return known;
+            }
+        }
+        LOGGER.warn("[j20] 未收录的 MC 版本 {}，回退版本组 {}（best-effort，建议等待适配更新）",
+                mcVersion, GROUPS[GROUPS.length - 1]);
         return GROUPS[GROUPS.length - 1];
     }
 

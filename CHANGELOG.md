@@ -2,6 +2,24 @@
 
 本项目遵循语义化迭代版本号。
 
+## 1.1.0 — 2026-12-12
+
+### 破坏性接口变更（对齐汉化库 asm 替换数据接入）
+
+- **asm 替换数据接入**：识别 manifest 可选 `asm_packages[]` 条目（`asm-data-{组}.zip`），整体解压到 `.minecraft/j20/`（zip 根即 modid，路径穿越拒收，以 zip 为权威清理陈旧数据）
+- **内置 asm 替换器（壳）**：类加载期字面量替换——普通 LDC 字符串 + 拼接模板 / BootstrapMethods 静态参数，按 `j20/<modid>/<mc版本组>/<类全路径>.json` 的 `pairs` 逐字节匹配；未命中软失败。三平台挂钩：ModLauncher ITransformationService（Forge/旧 Neo）+ neoforgespi ClassProcessorProvider（26.x Neo）+ Fabric-ASM mm:early_risers（Fabric）
+- **按需拉取**：启动时扫描 `mods/`（fabric.mod.json/mods.toml 元数据）与 `j20/` 求交集，仅消费已安装 mod 的数据
+- **files/ 写入器**：`j20/<modid>/<组>/files/` 树启动早期镜像写入游戏根，版本戳防覆盖用户手改（用户改过的文件跳过）
+- **VP 方案退役**：移除 VP 检测 / "请安装 Vault Patcher" 提示 / VP 配置注册 / VP 缓存清理；运行时发现 `vaultpatcher/modules`、`vaultpatcher/cache` 残留直接删除并提示（库内已全为新格式，无旧格式转换代码）
+- **旧 `vp-modules-*` 不做兼容，直接废弃**（旧产物没有保留价值，读者只认 `asm_packages`）
+- 修复 asm 类键带版本组前缀致零命中（`findGroupDir` 多退一层）：类键恢复 `com/foo/Bar` 标准形态，两条消费路径（转换服务/ClassProcessor）同时生效；+命中统计日志（类命中/键命中/键未命中）+ 键形状加载自检
+- **MC 26.4 适配**：版本矩阵补 26.4 组
+- UI 文案统一改称"asm 替换数据"
+
+### 不变
+
+- `pack-*.zip` 全流程、manifest 冻结字段、版本检测、下载校验/重试/离线回退保持现状
+
 ## 1.0.4 — 2026-11-13
 
 ### 新增
